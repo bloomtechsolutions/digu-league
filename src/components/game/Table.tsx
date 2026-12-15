@@ -265,7 +265,7 @@ export function Table(props: {
     if (canDraw) return "Your turn! Take the face-up card or draw from the deck";
     if (canDiscard) {
       if (diguCard) return "You have DIGU! Tap the gold button";
-      return selected ? `Throw ${cardText(selected)}? Tap the face-up pile or the green button` : "Now throw a card: drag it onto the face-up pile";
+      return selected ? `Throw ${cardText(selected)}? Tap the green button, or drag it up onto the table` : "Now throw a card: drag it up anywhere onto the table";
     }
     if (view.phase === "draw" || view.phase === "discard") return `${nameOf(view.turnSeat)} is playing…`;
     if (view.phase === "scoring") return "";
@@ -393,6 +393,13 @@ export function Table(props: {
           </div>
         </div>
       </div>
+
+      {/* Throw zone: lights up while a card is dragged up onto the table */}
+      {canDiscard && overDiscard && (
+        <div aria-hidden className="pointer-events-none absolute left-[5%] right-[5%] top-[11%] bottom-[44%] z-[8] grid place-items-center rounded-[45%] border-4 border-dashed border-[#46e85a] bg-[#46e85a]/20 shadow-[0_0_40px_#46e85a]">
+          <span className="game-font rounded-full bg-black/50 px-5 py-2 text-xl">Release to throw</span>
+        </div>
+      )}
 
       {/* Players around the rail */}
       <div className="absolute left-1/2 top-[14%] z-[5] -translate-x-1/2">{seatEl(2, "partner")}</div>

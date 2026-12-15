@@ -84,7 +84,13 @@ export function Hand({
     return Math.max(0, Math.min(n, Math.round(x / step)));
   };
 
+  /**
+   * Throw zone: anywhere on the table above the hand (or on the face-up pile).
+   * Sideways drags inside the hand still rearrange.
+   */
   const isOverDiscard = (x: number, y: number) => {
+    const row = rowRef.current?.getBoundingClientRect();
+    if (row && y < row.top + cardH * 0.05) return true;
     const r = discardTarget.current?.getBoundingClientRect();
     if (!r) return false;
     const pad = 30;
