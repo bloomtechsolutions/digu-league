@@ -1,47 +1,58 @@
 import type { Card } from "@/lib/game/cards";
 
 const SUIT = { S: "♠", H: "♥", D: "♦", C: "♣" } as const;
-const RANK = (r: string) => (r === "T" ? "10" : r);
+const SUIT_NAME = { S: "spades", H: "hearts", D: "diamonds", C: "clubs" } as const;
+export const rankText = (r: string) => (r === "T" ? "10" : r);
 
+/** A playing card sized by width (height = 1.4×). Face-down when card is null. */
 export function PlayingCard({
   card,
-  size = "md",
+  width = 56,
   selected,
   dim,
-  onClick,
+  glow,
   label,
+  className = "",
+  style,
 }: {
-  card: Card | null; // null = face down
-  size?: "sm" | "md" | "lg";
+  card: Card | null;
+  width?: number;
   selected?: boolean;
   dim?: boolean;
-  onClick?: () => void;
+  glow?: boolean;
   label?: string;
+  className?: string;
+  style?: React.CSSProperties;
 }) {
-  const dims = size === "sm" ? "w-8 h-11 text-xs" : size === "lg" ? "w-16 h-[5.5rem] text-xl" : "w-12 h-[4.25rem] text-base";
-  const common = `${dims} relative shrink-0 rounded-lg shadow-md select-none transition-transform`;
+  const height = Math.round(width * 1.4);
+  const radius = Math.max(4, width * 0.08);
   if (!card) {
     return (
-      <button type="button" onClick={onClick} disabled={!onClick} aria-label={label ?? "Face-down card"}
-        className={`${common} bg-coral-500 ring-2 ring-white/80 bg-[repeating-linear-gradient(45deg,transparent_0_6px,rgba(255,255,255,.18)_6px_8px)] ${onClick ? "active:scale-95" : ""}`} />
+      <div role="img" aria-label={label ?? "Face-down card"}
+        className={`relative shrink-0 select-none ${glow ? "pile-glow" : ""} ${className}`}
+        style={{ width, height, borderRadius: radius, ...style,
+          background: "repeating-linear-gradient(45deg, rgba(255,255,255,.16) 0 3px, transparent 3px 8px), radial-gradient(circle at 50% 50%, #5aa7ea 0 28%, #2a6cc0 29% 34%, #3f8ad8 35%)",
+          border: `${Math.max(2, width * 0.06)}px solid #f4f6fb`,
+          boxShadow: "0 2px 6px rgba(0,0,0,.45)" }} />
     );
   }
   const suit = card[1] as keyof typeof SUIT;
   const red = suit === "H" || suit === "D";
+  const fs = Math.round(width * 0.34);
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={!onClick}
-      aria-pressed={selected}
-      aria-label={label ?? `${RANK(card[0])} of ${({ S: "spades", H: "hearts", D: "diamonds", C: "clubs" })[suit]}`}
-      className={`${common} bg-white ring-1 ring-black/10 font-bold leading-none ${red ? "text-coral-600" : "text-ink"} ${selected ? "-translate-y-3 ring-2 ring-lagoon-500" : ""} ${dim ? "opacity-40" : ""} ${onClick ? "active:scale-95" : ""}`}
-    >
-      <span className="absolute left-1 top-1 flex flex-col items-center">
-        <span>{RANK(card[0])}</span>
-        <span>{SUIT[suit]}</span>
+    <div role="img" aria-label={label ?? `${rankText(card[0])} of ${SUIT_NAME[suit]}`}
+      className={`relative shrink-0 select-none overflow-hidden font-black leading-none
+        ${red ? "text-[#d0141e]" : "text-[#111]"} ${dim ? "opacity-55" : ""} ${glow ? "pile-glow" : ""} ${className}`}
+      style={{
+        width, height, borderRadius: radius, ...style,
+        background: "linear-gradient(180deg, #ffffff 0%, #eef0f4 100%)",
+        boxShadow: selected ? "0 0 0 3px #46e85a, 0 10px 18px rgba(0,0,0,.5)" : "0 2px 6px rgba(0,0,0,.45), inset 0 0 0 1px rgba(0,0,0,.12)",
+      }}>
+      <span className="absolute flex flex-col items-center" style={{ left: width * 0.07, top: width * 0.06, fontSize: fs }}>
+        <span style={{ letterSpacing: card[0] === "T" ? "-0.08em" : undefined }}>{rankText(card[0])}</span>
+        <span style={{ fontSize: fs * 0.85, marginTop: fs * 0.05 }}>{SUIT[suit]}</span>
       </span>
-      <span className="absolute bottom-1 right-1 opacity-80">{SUIT[suit]}</span>
-    </button>
+      <span className="absolute" style={{ right: -width * 0.04, bottom: -width * 0.1, fontSize: width * 0.78, opacity: 0.95 }}>{SUIT[suit]}</span>
+    </div>
   );
 }

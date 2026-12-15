@@ -1,39 +1,23 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/auth";
 import { Brand } from "@/components/Brand";
-import { signOut } from "@/app/login/actions";
-
-const nav = [
-  { href: "/admin", label: "Season" },
-  { href: "/admin/players", label: "Players" },
-  { href: "/admin/pairs", label: "Pairs" },
-  { href: "/admin/fixtures", label: "Fixtures" },
-];
+import { AdminTabs } from "./AdminTabs";
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const me = await requireAdmin();
   return (
     <div className="min-h-dvh pb-24">
-      <header className="bg-lagoon-900 text-sand-50">
-        <div className="mx-auto max-w-4xl px-4 py-3 flex items-center justify-between">
+      <header className="bg-casino sticky top-0 z-10 text-sand-50 shadow-lg" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+        <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
           <Brand />
           <div className="flex items-center gap-2 text-sm">
-            <Link href="/" className="opacity-80 hover:opacity-100">Player view</Link>
-            <form action={signOut}><button className="opacity-80 hover:opacity-100">Sign out</button></form>
+            <span className="hidden opacity-70 sm:inline">{me.display_name} · Organiser</span>
+            <Link href="/" className="rounded-full bg-white/15 px-3 py-2 font-semibold">← Play</Link>
           </div>
         </div>
-        <nav className="mx-auto max-w-4xl px-2 flex gap-1 overflow-x-auto">
-          {nav.map((n) => (
-            <Link key={n.href} href={n.href} className="px-3 py-2 text-sm font-semibold rounded-t-lg hover:bg-lagoon-800">
-              {n.label}
-            </Link>
-          ))}
-        </nav>
+        <AdminTabs />
       </header>
-      <main className="mx-auto max-w-4xl p-4 space-y-4">
-        <p className="text-xs opacity-60">Signed in as {me.display_name} · Admin</p>
-        {children}
-      </main>
+      <main className="mx-auto max-w-4xl space-y-4 p-4">{children}</main>
     </div>
   );
 }

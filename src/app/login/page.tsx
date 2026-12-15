@@ -8,7 +8,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 export default function LoginPage() {
   const [state, action] = useActionState(signIn, undefined);
   return (
-    <main className="min-h-dvh grid place-items-center bg-lagoon-900 p-4">
+    <main className="min-h-dvh grid place-items-center bg-casino p-4">
       <div className="w-full max-w-sm space-y-6">
         <div className="text-sand-50"><Brand size="lg" /></div>
         <form action={action} className="card p-5 space-y-4">

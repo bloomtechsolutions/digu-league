@@ -2,10 +2,12 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/browser";
-import { sortHand, type Card } from "@/lib/game/cards";
-import { findDigu } from "@/lib/game/melds";
+import type { Card } from "@/lib/game/cards";
+import { autoArrange, currentPenalty, diguDiscard, groupByOrder, mergeOrder } from "@/lib/game/arrange";
 import type { LastEvent, PublicView, RoundResult } from "@/lib/game/engine";
-import { PlayingCard } from "./PlayingCard";
+import { PlayingCard, rankText } from "./PlayingCard";
+import { Hand } from "./Hand";
+import { Seat } from "./Seat";
 
 export interface SeatInfo {
   seat: number;
@@ -30,7 +32,22 @@ export interface TableSnapshot {
 
 const QUICK = ["👏", "😂", "🔥", "😬", "Nice one!", "GG", "Hurry up 😅"];
 const SUITS: Record<string, string> = { S: "♠", H: "♥", D: "♦", C: "♣" };
-const cardText = (c: Card) => `${c[0] === "T" ? "10" : c[0]}${SUITS[c[1]]}`;
+const cardText = (c: Card) => `${rankText(c[0])}${SUITS[c[1]]}`;
+
+function loadOrder(gameId: string): Card[] {
+  try {
+    return JSON.parse(localStorage.getItem(`digu-order-${gameId}`) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+function saveOrder(gameId: string, order: Card[]) {
+  try {
+    localStorage.setItem(`digu-order-${gameId}`, JSON.stringify(order));
+  } catch {
+    /* storage unavailable — order just won't survive a reload */
+  }
+}
 
 export function Table(props: {
   gameId: string;
@@ -44,19 +61,37 @@ export function Table(props: {
 }) {
   const { gameId, meId } = props;
   const [snap, setSnap] = useState(props.initial);
+  const [order, setOrder] = useState<Card[]>(() => props.initial.hand);
   const [selected, setSelected] = useState<Card | null>(null);
-  const [sortBy, setSortBy] = useState<"suit" | "rank">("suit");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
   const [unread, setUnread] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const [newCards, setNewCards] = useState<Set<Card>>(new Set());
+  const [overDiscard, setOverDiscard] = useState(false);
+  const [log, setLog] = useState<{ seq: number; text: string }[]>([]);
+  const [portraitOk, setPortraitOk] = useState(false);
+  const [vh, setVh] = useState(390);
+  useEffect(() => {
+    const update = () => setVh(window.innerHeight);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+  // Card sizes follow screen height so a landscape phone fits everything.
+  const handCardW = Math.round(Math.min(118, Math.max(56, vh * 0.25)));
+  const pileCardW = Math.round(Math.min(70, Math.max(40, vh * 0.135)));
   const offset = useRef(props.serverNow - Date.now()); // server clock − device clock
   const seenMessages = useRef(props.initial.messages.length);
+  const discardRef = useRef<HTMLButtonElement>(null);
+  const prevHand = useRef<Card[]>(props.initial.hand);
 
   const mySeat = snap.seats.find((s) => s.playerId === meId)?.seat ?? null;
   const view = snap.view;
   const myTurn = view != null && mySeat !== null && view.turnSeat === mySeat && (view.phase === "draw" || view.phase === "discard");
+  const canDraw = myTurn && view?.phase === "draw";
+  const canDiscard = myTurn && view?.phase === "discard";
   const serverNow = now + offset.current;
 
   // ── Data refresh (realtime pushes trigger a refetch; RLS limits what comes back) ──
@@ -101,7 +136,6 @@ export function Table(props: {
       .on("postgres_changes", { event: "*", schema: "public", table: "game_hands", filter: `game_id=eq.${gameId}` }, soon)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "game_messages", filter: `game_id=eq.${gameId}` }, soon)
       .subscribe();
-    // Safety net for flaky connections: refetch when the tab comes back and every 20s.
     const onVisible = () => document.visibilityState === "visible" && refetch();
     document.addEventListener("visibilitychange", onVisible);
     const poll = setInterval(refetch, 20_000);
@@ -113,11 +147,33 @@ export function Table(props: {
     };
   }, [gameId, refetch]);
 
-  // Clock for the turn timer.
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(id);
   }, []);
+
+  // Keep my own card order; mark freshly drawn cards.
+  useEffect(() => {
+    const before = new Set(prevHand.current);
+    const fresh = snap.hand.filter((c) => !before.has(c));
+    prevHand.current = snap.hand;
+    setOrder((o) => {
+      const base = o.length ? o : loadOrder(gameId);
+      const merged = mergeOrder(base, snap.hand);
+      saveOrder(gameId, merged);
+      return merged;
+    });
+    if (fresh.length && fresh.length < 5) {
+      setNewCards(new Set(fresh));
+      const t = setTimeout(() => setNewCards(new Set()), 3000);
+      return () => clearTimeout(t);
+    }
+  }, [snap.hand, gameId]);
+
+  const reorder = (next: Card[]) => {
+    setOrder(next);
+    saveOrder(gameId, next);
+  };
 
   // Unread chat badge.
   useEffect(() => {
@@ -125,6 +181,16 @@ export function Table(props: {
     if (!chatOpen && n > seenMessages.current) setUnread((u) => u + (n - seenMessages.current));
     seenMessages.current = n;
   }, [snap.messages.length, chatOpen]);
+
+  const nameOf = useCallback((seat: number) => snap.seats.find((s) => s.seat === seat)?.name.replace(/\s*\(bot\)/i, "") ?? `Seat ${seat + 1}`, [snap.seats]);
+
+  // Running log of the last few moves.
+  const lastSeq = view?.seq ?? 0;
+  const lastText = view ? describe(view.last, nameOf, mySeat) : "";
+  useEffect(() => {
+    if (!lastText) return;
+    setLog((l) => (l.at(-1)?.seq === lastSeq ? l : [...l, { seq: lastSeq, text: lastText }].slice(-4)));
+  }, [lastSeq, lastText]);
 
   const call = useCallback(
     async (payload: object) => {
@@ -142,15 +208,13 @@ export function Table(props: {
     [gameId, refetch],
   );
 
-  // ── Deadlines: whoever is at the table nudges the server when a deadline passes ──
+  // Deadlines: whoever is at the table nudges the server when one passes.
   const deadline = view?.deadline ?? 0;
-  const seq = view?.seq ?? 0;
   useEffect(() => {
     if (snap.status !== "playing" || !deadline) return;
     const jitter = 250 + Math.random() * 700;
     const wait = Math.max(0, deadline - (Date.now() + offset.current)) + jitter;
     const t = setTimeout(() => call({ type: "tick" }).catch(() => {}), wait);
-    // If nobody else advanced it, try again a few seconds later.
     const retry = setInterval(() => {
       if (Date.now() + offset.current > deadline + 3000) call({ type: "tick" }).catch(() => {});
     }, 4000);
@@ -158,12 +222,11 @@ export function Table(props: {
       clearTimeout(t);
       clearInterval(retry);
     };
-  }, [deadline, seq, snap.status, call]);
+  }, [deadline, lastSeq, snap.status, call]);
 
-  // Drop a selection that's no longer in hand.
   useEffect(() => {
-    if (selected && !snap.hand.includes(selected)) setSelected(null);
-  }, [snap.hand, selected]);
+    if (selected && (!snap.hand.includes(selected) || !canDiscard)) setSelected(null);
+  }, [snap.hand, selected, canDiscard]);
 
   const act = async (payload: object) => {
     setBusy(true);
@@ -173,48 +236,69 @@ export function Table(props: {
       if ("card" in payload) setSelected(null);
     } catch (e) {
       setError((e as Error).message);
+      setTimeout(() => setError(""), 4000);
     } finally {
       setBusy(false);
     }
   };
 
-  const hand = useMemo(() => sortHand(snap.hand, sortBy), [snap.hand, sortBy]);
-  const canDigu = myTurn && view?.phase === "discard" && !!selected && !!findDigu(snap.hand.filter((c) => c !== selected));
+  const throwCard = (card: Card) => act({ type: "discard", card });
+  const diguCard = canDiscard ? diguDiscard(snap.hand, view?.takenFromDiscard ?? null) : null;
   const myTeam = mySeat === null ? 0 : mySeat % 2;
-  const nameOf = (seat: number) => snap.seats.find((s) => s.seat === seat)?.name ?? `Seat ${seat + 1}`;
-  const rel = (offsetSeat: number) => ((mySeat ?? 0) + offsetSeat) % 4; // 0 me, 1 left, 2 partner, 3 right
+  const rel = (o: number) => ((mySeat ?? 0) + o) % 4; // 1 left, 2 partner, 3 right
+  const seatInfo = (seat: number) => snap.seats.find((s) => s.seat === seat);
+
+  const goFullscreen = async () => {
+    try {
+      await document.documentElement.requestFullscreen?.();
+      await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.("landscape");
+    } catch {
+      /* not supported (e.g. iPhone) — the player can rotate by hand */
+    }
+  };
+
+  const penaltyNow = useMemo(() => currentPenalty(snap.hand, selected), [snap.hand, selected]);
+
+  const hint = useMemo(() => {
+    if (!view || mySeat === null) return "";
+    if (canDraw) return "Your turn! Take the face-up card or draw from the deck";
+    if (canDiscard) {
+      if (diguCard) return "You have DIGU! Tap the gold button";
+      return selected ? `Throw ${cardText(selected)}? Tap the face-up pile or the green button` : "Now throw a card: drag it onto the face-up pile";
+    }
+    if (view.phase === "draw" || view.phase === "discard") return `${nameOf(view.turnSeat)} is playing…`;
+    return "";
+  }, [view, mySeat, canDraw, canDiscard, diguCard, selected, nameOf]);
 
   // ── Waiting room ──
   if (snap.status === "waiting" || !view) {
     const empty = snap.seats.filter((s) => !s.playerId && !s.isBot).length;
     return (
       <Shell title={props.title}>
-        <div className="card p-5 space-y-4 text-ink">
+        <div className="mx-auto mt-4 w-full max-w-md rounded-3xl bg-white/95 p-5 text-ink shadow-2xl space-y-4">
           {props.kind === "casual" && props.joinCode && (
             <div className="text-center space-y-1">
-              <p className="text-sm opacity-70">Table code</p>
+              <p className="text-sm opacity-70">Table code — share it with friends</p>
               <p className="font-mono text-4xl font-black tracking-[0.3em]">{props.joinCode}</p>
               <button className="btn-ghost" onClick={() => navigator.share?.({ text: `Join my Digu table: ${props.joinCode}` }) ?? navigator.clipboard?.writeText(props.joinCode!)}>
                 Share code
               </button>
             </div>
           )}
-          <ul className="space-y-2">
+          <ul className="grid grid-cols-2 gap-2">
             {snap.seats.map((s) => (
-              <li key={s.seat} className="flex items-center justify-between rounded-xl bg-sand-50 px-3 py-2">
-                <span className="font-semibold">{s.playerId || s.isBot ? s.name : "Open seat"}</span>
-                <span className="text-xs opacity-70">
-                  Team {s.seat % 2 === 0 ? "A" : "B"} · {s.joined || s.isBot ? "Ready" : s.playerId ? "Not here yet" : "—"}
-                </span>
+              <li key={s.seat} className={`rounded-2xl px-3 py-2 ${s.seat % 2 === 0 ? "bg-lagoon-100" : "bg-coral-500/15"}`}>
+                <div className="font-bold truncate">{s.playerId || s.isBot ? s.name : "Open seat"}</div>
+                <div className="text-xs opacity-70">Team {s.seat % 2 === 0 ? "A" : "B"} · {s.joined || s.isBot ? "✓ Ready" : s.playerId ? "Not here yet" : "Waiting…"}</div>
               </li>
             ))}
           </ul>
           {props.kind === "fixture" ? (
-            <p className="text-sm text-center opacity-70">The cards are dealt as soon as all four players are here.</p>
+            <p className="text-sm text-center opacity-70">Cards are dealt as soon as all four players are here.</p>
           ) : props.isHost ? (
             <div className="space-y-2">
-              <button className="btn-coral w-full" disabled={busy} onClick={() => act({ type: "start" })}>
-                {empty ? `Start — ${empty} bot${empty > 1 ? "s" : ""} will join` : "Start game"}
+              <button className="btn-coral w-full text-base" disabled={busy} onClick={() => act({ type: "start" })}>
+                {empty ? `Start — ${empty} bot${empty > 1 ? "s" : ""} will fill in` : "Start game"}
               </button>
               <button className="btn-ghost w-full" disabled={busy} onClick={() => act({ type: "cancel" })}>Close table</button>
             </div>
@@ -230,9 +314,9 @@ export function Table(props: {
   if (snap.status === "abandoned") {
     return (
       <Shell title={props.title}>
-        <div className="card p-5 text-center text-ink space-y-3">
+        <div className="mx-auto mt-6 max-w-sm rounded-3xl bg-white p-5 text-center text-ink space-y-3">
           <p>This table was closed.</p>
-          <Link href="/play" className="btn-primary">Back to tables</Link>
+          <Link href="/" className="btn-primary">Back home</Link>
         </div>
       </Shell>
     );
@@ -241,171 +325,180 @@ export function Table(props: {
   const lastResult = view.results.at(-1);
   const showSummary = (view.phase === "round_over" || view.phase === "finished") && lastResult;
   const remaining = Math.max(0, Math.ceil((view.deadline - serverNow) / 1000));
+  const penalty = mySeat !== null ? penaltyNow : null;
+  const myGroups = groupByOrder(order).filter((g) => g.kind);
+
+  const seatEl = (o: number, relation: "partner" | "opponent") => {
+    const s = rel(o);
+    return <Seat seat={s} name={nameOf(s)} isBot={!!seatInfo(s)?.isBot} view={view} serverNow={serverNow} relation={relation} compact />;
+  };
 
   return (
-    <Shell
-      title={props.title}
-      right={
-        <button className="relative btn-ghost min-h-9 px-3" onClick={() => { setChatOpen(true); setUnread(0); }}>
-          Chat{unread > 0 && <span className="absolute -right-1 -top-1 pill bg-coral-500 text-white">{unread}</span>}
-        </button>
-      }
-    >
-      {/* Score strip */}
-      <div className="grid grid-cols-3 items-center rounded-2xl bg-lagoon-900/60 px-3 py-2 text-center">
-        <div><div className="text-[10px] uppercase tracking-widest opacity-70">{mySeat === null ? "Team A" : "Us"}</div><div className="text-2xl font-black tabular-nums">{view.totals[myTeam]}</div></div>
-        <div className="text-xs opacity-80">Round {view.round}/{view.roundsTotal}<br />Stock {view.stockCount}</div>
-        <div><div className="text-[10px] uppercase tracking-widest opacity-70">{mySeat === null ? "Team B" : "Them"}</div><div className="text-2xl font-black tabular-nums">{view.totals[1 - myTeam]}</div></div>
-      </div>
+    <div className="bg-casino fixed inset-0 overflow-hidden text-white no-select"
+      style={{ paddingTop: "env(safe-area-inset-top)", paddingLeft: "env(safe-area-inset-left)", paddingRight: "env(safe-area-inset-right)", paddingBottom: "env(safe-area-inset-bottom)" }}>
 
-      {/* Table */}
-      <div className="relative mt-3 rounded-[2rem] bg-lagoon-700 ring-4 ring-lagoon-900/60 p-3 min-h-[19rem]">
-        <SeatBadge pos="top" seat={rel(2)} name={nameOf(rel(2))} view={view} serverNow={serverNow} partner />
-        <SeatBadge pos="left" seat={rel(1)} name={nameOf(rel(1))} view={view} serverNow={serverNow} />
-        <SeatBadge pos="right" seat={rel(3)} name={nameOf(rel(3))} view={view} serverNow={serverNow} />
+      {/* The table */}
+      <div className="table-rail absolute left-[3%] right-[3%] top-[9%] bottom-[16%] p-[1.6%]">
+        <div className="table-wood h-full w-full p-[1.4%]">
+          <div className="table-felt relative h-full w-full">
+            {/* Felt logo */}
+            <div aria-hidden className="pointer-events-none absolute left-1/2 top-[34%] -translate-x-1/2 text-center text-white/15">
+              <div className="text-3xl tracking-[0.3em]">♠ ♥ ♦ ♣</div>
+              <div className="game-font text-4xl italic">Digu League</div>
+            </div>
 
-        <div className="absolute inset-0 flex items-center justify-center gap-5">
-          <div className="text-center">
-            <PlayingCard
-              card={null}
-              size="lg"
-              label={`Draw from stock (${view.stockCount} left)`}
-              onClick={myTurn && view.phase === "draw" && !busy ? () => act({ type: "draw", from: "stock" }) : undefined}
-            />
-            <div className="mt-1 text-[11px] opacity-80">Stock</div>
-          </div>
-          <div className="text-center">
-            {view.discardTop ? (
-              <PlayingCard
-                card={view.discardTop}
-                size="lg"
-                label={`Take ${cardText(view.discardTop)} from the discard pile`}
-                onClick={myTurn && view.phase === "draw" && !busy ? () => act({ type: "draw", from: "discard" }) : undefined}
-              />
-            ) : (
-              <div className="w-16 h-[5.5rem] rounded-lg border-2 border-dashed border-white/40" />
-            )}
-            <div className="mt-1 text-[11px] opacity-80">Discard</div>
+            {/* Score oval */}
+            <div className="absolute left-[13%] top-[12%] w-[27%] max-w-[14rem] rounded-[50%] border-2 border-white/60 bg-black/25 px-4 py-2 text-center">
+              <div className="flex items-baseline justify-center gap-1"><span className="text-[11px] italic opacity-80">{mySeat === null ? "Team A" : "us"}</span><span className="game-font text-2xl tabular-nums">{view.totals[myTeam]}</span></div>
+              <div className="my-0.5 rounded-md border-2 border-gold-400 bg-black/60 py-0.5">
+                <span className="game-font bg-gradient-to-b from-gold-300 to-gold-500 bg-clip-text text-base italic text-transparent">ROUND {view.round}/{view.roundsTotal}</span>
+              </div>
+              <div className="flex items-baseline justify-center gap-1"><span className="text-[11px] italic opacity-80">{mySeat === null ? "Team B" : "them"}</span><span className="game-font text-2xl tabular-nums">{view.totals[1 - myTeam]}</span></div>
+            </div>
+
+            {/* Piles */}
+            <div className={`absolute right-[12%] top-[10%] flex items-center gap-4 rounded-[45%] px-5 py-3 transition ${canDraw ? "bg-[#46e85a]/35 shadow-[0_0_24px_#46e85a]" : ""}`}>
+              <button
+                ref={discardRef}
+                type="button"
+                disabled={busy || !(canDraw ? view.discardTop : canDiscard && selected)}
+                onClick={() => (canDraw ? act({ type: "draw", from: "discard" }) : selected && throwCard(selected))}
+                className={`relative rounded-xl transition disabled:cursor-default ${overDiscard ? "scale-110 outline-4 outline-[#46e85a]" : canDiscard ? "outline-2 outline-dashed outline-white/60 outline-offset-4" : ""}`}
+                aria-label={canDraw ? `Take ${view.discardTop ? cardText(view.discardTop) : "nothing"} from the face-up pile` : "Face-up pile — throw a card here"}
+              >
+                {view.discardTop ? (
+                  <PlayingCard card={view.discardTop} width={pileCardW} className="-rotate-3" />
+                ) : (
+                  <div className="grid place-items-center rounded-lg border-2 border-dashed border-white/40 text-[10px] opacity-70" style={{ width: pileCardW, height: pileCardW * 1.4 }}>Empty</div>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={!canDraw || busy}
+                onClick={() => act({ type: "draw", from: "stock" })}
+                className="relative disabled:cursor-default"
+                aria-label={`Draw from the deck, ${view.stockCount} cards left`}
+              >
+                <PlayingCard card={null} width={pileCardW} className="rotate-3 shadow-[3px_3px_0_#d8dce6,6px_6px_0_#b9bfcc,7px_8px_10px_rgba(0,0,0,.5)]" />
+                <span className="game-font absolute inset-0 grid place-items-center text-3xl text-white [-webkit-text-stroke:1.5px_#1b1b1b]">{view.stockCount}</span>
+              </button>
+            </div>
+
+            {/* Recent moves on the felt */}
+            <div className="absolute bottom-[30%] left-1/2 w-[60%] -translate-x-1/2 text-center text-[11px] leading-tight text-white/75" aria-label="Recent moves">
+              {log.slice(-2).map((l) => <div key={l.seq}>{l.text}</div>)}
+            </div>
           </div>
         </div>
-
-        <p className="absolute bottom-2 inset-x-0 text-center text-xs opacity-90 px-6">{describe(view.last, nameOf, mySeat)}</p>
       </div>
 
-      {/* My turn bar */}
-      <div className="mt-3 min-h-14">
-        {mySeat === null ? (
-          <p className="text-center text-sm opacity-80">You&apos;re watching this table.</p>
-        ) : myTurn ? (
-          <div className="space-y-2">
-            <TurnTimer deadline={view.deadline} serverNow={serverNow} />
-            <p className="text-center font-semibold">
-              {view.phase === "draw" ? "Your turn — tap the stock or the discard" : selected ? `Throw ${cardText(selected)}?` : "Pick a card to throw"}
-            </p>
-            {view.phase === "discard" && (
-              <div className="grid grid-cols-2 gap-2">
-                <button className="btn bg-sand-50 text-lagoon-900" disabled={!selected || busy} onClick={() => act({ type: "discard", card: selected })}>Discard</button>
-                <button className={`btn ${canDigu ? "bg-coral-500 text-white animate-pulse" : "bg-white/20 text-white/60"}`} disabled={!canDigu || busy} onClick={() => act({ type: "digu", card: selected })}>
-                  Call DIGU!
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <p className="text-center text-sm opacity-80">
-            {view.phase === "draw" || view.phase === "discard" ? `${nameOf(view.turnSeat)} is playing… ${remaining}s` : ""}
-          </p>
-        )}
-        {error && <p className="mt-1 text-center text-sm font-semibold text-coral-500">{error}</p>}
+      {/* Players around the rail */}
+      <div className="absolute left-1/2 top-[14%] z-[5] -translate-x-1/2">{seatEl(2, "partner")}</div>
+      <div className="absolute left-[1.5%] top-[17%] z-[5]">{seatEl(1, "opponent")}</div>
+      <div className="absolute right-[1.5%] top-[17%] z-[5]">{seatEl(3, "opponent")}</div>
+
+      {/* Top-left: leave · top-right: chat & full screen */}
+      <Link href="/" className="btn-game btn-game-plum absolute left-3 top-2 h-11 min-h-0 rounded-full px-3 text-xs" aria-label="Leave table">↩ Leave</Link>
+      <div className="absolute right-3 top-2 flex gap-2">
+        <button onClick={goFullscreen} className="btn-game btn-game-plum h-11 w-11 rounded-xl p-0 portrait:hidden" aria-label="Full screen">⤢</button>
+        <button onClick={() => { setChatOpen(true); setUnread(0); }} className="btn-game btn-game-plum relative h-11 w-11 rounded-xl p-0" aria-label="Chat">
+          💬{unread > 0 && <span className="absolute -right-2 -top-2 rounded-full bg-[#d0141e] px-1.5 text-[11px]">{unread}</span>}
+        </button>
       </div>
+
+      {/* Tip banner */}
+      {hint && (myTurn || error) && (
+        <div className="tip-banner absolute left-1/2 top-0 z-20 flex w-[min(92%,40rem)] -translate-x-1/2 items-center gap-3 rounded-b-2xl px-4 py-2" role="status">
+          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white text-xl ring-gold" aria-hidden>🃏</div>
+          <p className="flex-1 text-center text-sm font-bold leading-snug">{error || hint}</p>
+          {myTurn && <span className="game-font text-lg tabular-nums">{remaining}s</span>}
+        </div>
+      )}
+      {!myTurn && hint && view.phase !== "round_over" && view.phase !== "finished" && (
+        <div className="absolute left-1/2 top-[24%] z-10 -translate-x-1/2 rounded-full bg-black/45 px-3 py-1 text-xs font-bold">{hint} {remaining}s</div>
+      )}
 
       {/* My hand */}
-      {mySeat !== null && (
-        <div className="mt-2">
-          <div className="flex items-center justify-between text-xs opacity-80 mb-1">
-            <span>Your hand · {hand.length}</span>
-            <button className="underline" onClick={() => setSortBy(sortBy === "suit" ? "rank" : "suit")}>Sort by {sortBy === "suit" ? "rank" : "suit"}</button>
+      {mySeat !== null ? (
+        <>
+          <div className="absolute inset-x-[6%] bottom-[9%] z-10">
+            <Hand
+              order={order}
+              onReorder={reorder}
+              selected={selected}
+              onSelect={setSelected}
+              canDiscard={!!canDiscard && !busy}
+              forbidden={view.takenFromDiscard}
+              newCards={newCards}
+              discardTarget={discardRef}
+              onDiscardHover={setOverDiscard}
+              onDropOnDiscard={throwCard}
+              cardWidth={handCardW}
+            />
           </div>
-          <div className="flex flex-wrap justify-center gap-1.5 pt-3">
-            {hand.map((c) => (
-              <PlayingCard
-                key={c}
-                card={c}
-                selected={selected === c}
-                dim={myTurn && view.phase === "discard" && c === view.takenFromDiscard}
-                onClick={myTurn && view.phase === "discard" && c !== view.takenFromDiscard ? () => setSelected(selected === c ? null : c) : undefined}
-              />
-            ))}
+
+          {/* Bottom panel: melds · penalty · actions */}
+          <div className="absolute inset-x-0 bottom-0 z-20 flex justify-center px-2 pb-1">
+            <div className="flex w-[min(100%,46rem)] items-center gap-2 rounded-t-3xl border-2 border-b-0 border-gold-400/80 bg-gradient-to-b from-[#5b3f86] to-[#3a2560] px-3 py-1.5 shadow-[0_-4px_14px_rgba(0,0,0,.45)]">
+              <button className="btn-game btn-game-blue h-10 min-h-0 px-3 text-xs" onClick={() => reorder(autoArrange(order))} aria-label="Arrange my cards into melds">✨ Arrange</button>
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" aria-label="Your melds">
+                {myGroups.length === 0 && <span className="text-[11px] opacity-75">Line cards up to make melds (A-2-3, 7-7-7…)</span>}
+                {myGroups.map((g, i) => (
+                  <span key={i} className="flex shrink-0 rounded-md bg-black/30 p-0.5">
+                    {g.cards.map((c) => <PlayingCard key={c} card={c} width={18} className="-ml-1 first:ml-0" />)}
+                  </span>
+                ))}
+              </div>
+              {penalty !== null && (
+                <div className="text-center leading-none" title="Penalty points if the round ended now">
+                  <div className="text-[9px] font-black uppercase tracking-widest text-gold-300">Penalty</div>
+                  <div className="game-font text-xl tabular-nums">{penalty}</div>
+                </div>
+              )}
+              {diguCard ? (
+                <button className="btn-game btn-game-gold h-10 min-h-0 animate-pulse px-4 text-base" disabled={busy}
+                  onClick={() => act({ type: "digu", card: diguCard })} aria-label={`Call Digu by throwing ${cardText(diguCard)}`}>DIGU!</button>
+              ) : canDiscard && selected ? (
+                <button className="btn-game btn-game-green h-10 min-h-0 px-3 text-xs" disabled={busy} onClick={() => throwCard(selected)}>Throw {cardText(selected)}</button>
+              ) : null}
+            </div>
           </div>
+        </>
+      ) : (
+        <p className="absolute inset-x-0 bottom-3 text-center text-sm opacity-80">You&apos;re watching this table.</p>
+      )}
+
+      {/* Phone held upright: suggest landscape */}
+      {!portraitOk && (
+        <div className="fixed inset-0 z-40 hidden flex-col items-center justify-center gap-4 bg-[#161b2c]/95 p-6 text-center portrait:max-md:flex">
+          <div className="text-5xl" aria-hidden>📱↻</div>
+          <p className="game-font text-2xl">Turn your phone sideways</p>
+          <p className="text-sm opacity-80">The table is built for landscape.</p>
+          <button className="btn-game btn-game-green" onClick={goFullscreen}>Full screen</button>
+          <button className="text-sm underline opacity-80" onClick={() => setPortraitOk(true)}>Play upright anyway</button>
         </div>
       )}
 
       {showSummary && (
-        <RoundSummary
-          result={lastResult}
-          view={view}
-          nameOf={nameOf}
-          myTeam={myTeam}
-          finished={view.phase === "finished"}
-          seconds={remaining}
-          kind={props.kind}
-        />
+        <RoundSummary result={lastResult} view={view} nameOf={nameOf} myTeam={myTeam} finished={view.phase === "finished"} seconds={remaining} kind={props.kind} />
       )}
 
       {chatOpen && (
-        <Chat
-          messages={snap.messages}
-          seats={snap.seats}
-          meId={meId}
-          gameId={gameId}
-          canSend={mySeat !== null}
-          onClose={() => setChatOpen(false)}
-          onSent={refetch}
-        />
+        <Chat messages={snap.messages} seats={snap.seats} meId={meId} gameId={gameId} canSend={mySeat !== null} onClose={() => setChatOpen(false)} onSent={refetch} />
       )}
-    </Shell>
+    </div>
   );
 }
 
-function Shell({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {
+function Shell({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="min-h-dvh bg-lagoon-950 text-sand-50">
-      <header className="mx-auto max-w-xl flex items-center justify-between gap-2 px-4 py-3">
-        <Link href="/play" className="text-sm opacity-80">← Tables</Link>
+    <div className="bg-casino min-h-dvh p-4 text-white">
+      <header className="mx-auto flex max-w-md items-center justify-between gap-2">
+        <Link href="/" className="grid h-10 w-10 place-items-center rounded-full bg-black/30" aria-label="Home">←</Link>
         <span className="truncate text-sm font-semibold">{title}</span>
-        <span>{right}</span>
+        <span className="w-10" />
       </header>
-      <main className="mx-auto max-w-xl px-3 pb-8">{children}</main>
-    </div>
-  );
-}
-
-function SeatBadge({ pos, seat, name, view, serverNow, partner }: {
-  pos: "top" | "left" | "right"; seat: number; name: string; view: PublicView; serverNow: number; partner?: boolean;
-}) {
-  const active = view.turnSeat === seat && (view.phase === "draw" || view.phase === "discard");
-  const place = pos === "top" ? "top-2 left-1/2 -translate-x-1/2" : pos === "left" ? "left-2 top-1/2 -translate-y-1/2" : "right-2 top-1/2 -translate-y-1/2";
-  const secs = Math.max(0, Math.ceil((view.deadline - serverNow) / 1000));
-  return (
-    <div className={`absolute ${place} max-w-[30%] text-center`}>
-      <div className={`rounded-xl px-2 py-1 text-xs font-semibold ${active ? "bg-coral-500 text-white" : "bg-lagoon-900/70"}`}>
-        <div className="truncate">{name}</div>
-        <div className="font-normal opacity-80">
-          {partner ? "Partner · " : ""}{view.handCounts[seat]} cards{active ? ` · ${secs}s` : ""}
-        </div>
-        {view.away[seat] && <div className="text-[10px] uppercase tracking-wide">Away – auto-playing</div>}
-      </div>
-    </div>
-  );
-}
-
-function TurnTimer({ deadline, serverNow }: { deadline: number; serverNow: number }) {
-  const total = 45_000;
-  const left = Math.max(0, deadline - serverNow);
-  const pct = Math.min(100, (left / total) * 100);
-  return (
-    <div className="h-2 rounded-full bg-white/15 overflow-hidden" role="timer" aria-label={`${Math.ceil(left / 1000)} seconds left`}>
-      <div className={`h-full transition-[width] duration-200 ${pct < 25 ? "bg-coral-500" : "bg-sand-100"}`} style={{ width: `${pct}%` }} />
+      {children}
     </div>
   );
 }
@@ -414,11 +507,11 @@ function describe(last: LastEvent | null, nameOf: (s: number) => string, mySeat:
   if (!last) return "";
   const who = (s: number) => (s === mySeat ? "You" : nameOf(s));
   switch (last.type) {
-    case "deal": return `New deal — ${who(last.seat)} ${last.seat === mySeat ? "start" : "starts"} with 11 cards`;
-    case "draw": return `${who(last.seat)} ${last.auto ? "ran out of time and " : ""}drew from the ${last.from === "discard" ? `discard (${cardText(last.card!)})` : "stock"}`;
+    case "deal": return `New deal — ${who(last.seat)} ${last.seat === mySeat ? "start" : "starts"}`;
+    case "draw": return `${who(last.seat)} ${last.auto ? "(timed out) " : ""}took ${last.from === "discard" ? cardText(last.card!) : "from the deck"}`;
     case "discard": return `${who(last.seat)} ${last.auto ? "(auto) " : ""}threw ${cardText(last.card)}`;
     case "digu": return `${who(last.seat)} called DIGU!`;
-    case "dead_round": return "The stock ran out — no score this round";
+    case "dead_round": return "Deck ran out — no score this round";
   }
 }
 
@@ -428,53 +521,51 @@ function RoundSummary({ result, view, nameOf, myTeam, finished, seconds, kind }:
   const won = view.totals[myTeam] > view.totals[1 - myTeam];
   const drew = view.totals[0] === view.totals[1];
   return (
-    <div className="fixed inset-0 z-20 grid place-items-end sm:place-items-center bg-black/50 p-3">
-      <div className="card w-full max-w-lg p-4 text-ink space-y-3 max-h-[85dvh] overflow-y-auto">
-        <div className="text-center">
-          <p className="text-xs uppercase tracking-widest opacity-60">Round {result.round} of {view.roundsTotal}</p>
-          <h2 className="text-2xl font-black">
-            {result.winnerSeat === null ? "Dead round" : `${nameOf(result.winnerSeat)} called DIGU!`}
-          </h2>
+    <div className="fixed inset-0 z-30 grid place-items-center bg-black/60 p-2">
+      <div className="w-full max-w-3xl max-h-[96dvh] overflow-y-auto rounded-3xl bg-white p-3 text-ink">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[11px] uppercase tracking-widest opacity-60">Round {result.round} of {view.roundsTotal}</p>
+            <h2 className="text-xl font-black">{result.winnerSeat === null ? "Dead round" : `${nameOf(result.winnerSeat)} called DIGU!`}</h2>
+          </div>
+          <div className="flex gap-2 text-center">
+            {[myTeam, 1 - myTeam].map((t) => (
+              <div key={t} className={`rounded-2xl px-3 py-1 text-white ${t === myTeam ? "bg-lagoon-700" : "bg-coral-600"}`}>
+                <div className="text-[10px] opacity-80">{t === myTeam ? "Us" : "Them"} {result.teamPoints[t] > 0 ? "+" : ""}{result.teamPoints[t]}</div>
+                <div className="text-xl font-black tabular-nums">{view.totals[t]}</div>
+              </div>
+            ))}
+          </div>
         </div>
-        <ul className="space-y-2">
+        <ul className="mt-2 grid gap-2 sm:grid-cols-2">
           {result.seats.map((s) => (
-            <li key={s.seat} className="rounded-xl bg-sand-50 p-2">
-              <div className="flex items-center justify-between text-sm font-semibold">
-                <span>{nameOf(s.seat)} <span className="opacity-50 font-normal">· Team {s.seat % 2 === 0 ? "A" : "B"}</span></span>
+            <li key={s.seat} className={`rounded-2xl p-2 ${s.seat === result.winnerSeat ? "bg-gold-300/50" : "bg-sand-50"}`}>
+              <div className="flex items-center justify-between text-sm font-bold">
+                <span>{nameOf(s.seat)} <span className="font-normal opacity-50">· {s.seat % 2 === myTeam ? "Us" : "Them"}</span></span>
                 <span className={`tabular-nums ${s.points > 0 ? "text-lagoon-700" : s.points < 0 ? "text-coral-600" : ""}`}>{s.points > 0 ? `+${s.points}` : s.points}</span>
               </div>
-              <div className="mt-1 flex flex-wrap gap-2">
+              <div className="mt-1 flex flex-wrap gap-1.5">
                 {s.melds.map((m, i) => (
-                  <span key={i} className="flex gap-0.5 rounded-md bg-lagoon-100 p-0.5">
-                    {m.map((c) => <PlayingCard key={c} card={c} size="sm" />)}
-                  </span>
+                  <span key={i} className="flex gap-0.5 rounded-md bg-lagoon-100 p-0.5">{m.map((c) => <PlayingCard key={c} card={c} width={24} />)}</span>
                 ))}
                 {s.deadwood.length > 0 && (
-                  <span className="flex gap-0.5 rounded-md bg-coral-500/15 p-0.5">
-                    {s.deadwood.map((c) => <PlayingCard key={c} card={c} size="sm" />)}
-                  </span>
+                  <span className="flex gap-0.5 rounded-md bg-coral-500/20 p-0.5">{s.deadwood.map((c) => <PlayingCard key={c} card={c} width={24} />)}</span>
                 )}
               </div>
             </li>
           ))}
         </ul>
-        <div className="grid grid-cols-2 gap-2 text-center">
-          {[0, 1].map((t) => (
-            <div key={t} className="rounded-xl bg-lagoon-900 text-sand-50 p-2">
-              <div className="text-xs opacity-70">{t === myTeam ? "Us" : "Them"} · this round {result.teamPoints[t] > 0 ? "+" : ""}{result.teamPoints[t]}</div>
-              <div className="text-2xl font-black tabular-nums">{view.totals[t]}</div>
+        <div className="mt-2 text-center">
+          {finished ? (
+            <div className="space-y-2">
+              <p className="text-lg font-black">{drew ? "It's a draw!" : won ? "You win the match! 🎉" : "Match lost — well played"}</p>
+              {kind === "fixture" && <p className="text-sm opacity-70">The result is in the league table.</p>}
+              <Link href="/" className="btn-primary">Back home</Link>
             </div>
-          ))}
+          ) : (
+            <p className="text-sm opacity-70">Next deal in {seconds}s…</p>
+          )}
         </div>
-        {finished ? (
-          <div className="text-center space-y-2">
-            <p className="text-lg font-black">{drew ? "It's a draw!" : won ? "You win the match! 🎉" : "Match lost — well played"}</p>
-            {kind === "fixture" && <p className="text-sm opacity-70">The result has gone into the league table.</p>}
-            <Link href="/play" className="btn-primary">Back to tables</Link>
-          </div>
-        ) : (
-          <p className="text-center text-sm opacity-70">Next deal in {seconds}s…</p>
-        )}
       </div>
     </div>
   );
@@ -504,16 +595,16 @@ function Chat({ messages, seats, meId, gameId, canSend, onClose, onSent }: {
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-end bg-black/40" onClick={onClose}>
-      <div className="w-full max-w-xl mx-auto rounded-t-3xl bg-white text-ink p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-40 flex justify-end bg-black/40" onClick={onClose}>
+      <div className="flex h-full w-full max-w-sm flex-col gap-2 bg-white p-3 text-ink" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="font-bold">Table chat</h2>
           <button className="btn-ghost min-h-9 px-3" onClick={onClose}>Close</button>
         </div>
-        <div ref={listRef} className="h-64 overflow-y-auto space-y-2">
+        <div ref={listRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto">
           {messages.length === 0 && <p className="text-sm opacity-60">No messages yet.</p>}
           {messages.map((m) => (
-            <div key={m.id} className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm ${m.player_id === meId ? "ml-auto bg-lagoon-800 text-white" : "bg-sand-100"}`}>
+            <div key={m.id} className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${m.player_id === meId ? "ml-auto bg-lagoon-800 text-white" : "bg-sand-100"}`}>
               <div className="text-[10px] opacity-70">{nameOf(m.player_id)}</div>
               {m.body}
             </div>

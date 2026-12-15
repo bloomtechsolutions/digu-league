@@ -12,6 +12,12 @@
   --color-sand-200: #e9dcc6;
   --color-coral-500: #e76f51;
   --color-coral-600: #d1553a;
+  --color-gold-300: #f8d77a;
+  --color-gold-400: #f2c14e;
+  --color-gold-500: #e0a92a;
+  --color-felt-700: #127060;
+  --color-felt-800: #0c5649;
+  --color-felt-900: #083d34;
   --color-ink: #1d2a2e;
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
@@ -27,3 +33,71 @@ body { -webkit-tap-highlight-color: transparent; }
 @utility input { @apply w-full rounded-xl border border-sand-200 bg-white px-3 min-h-11 text-base outline-none focus:border-lagoon-500 focus:ring-2 focus:ring-lagoon-100; }
 @utility label { @apply block text-xs font-semibold uppercase tracking-wide text-lagoon-800/70 mb-1; }
 @utility pill { @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold; }
+
+/* Game table */
+.felt {
+  background:
+    radial-gradient(120% 90% at 50% 40%, #16806d 0%, #0c5649 55%, #072e28 100%);
+}
+.card-back {
+  background:
+    repeating-linear-gradient(45deg, rgba(255,255,255,.14) 0 4px, transparent 4px 9px),
+    linear-gradient(135deg, #e76f51, #b8432c);
+  border: 3px solid #fff;
+}
+.no-select { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.drag-handle { touch-action: none; cursor: grab; }
+:root.dragging, :root.dragging * { cursor: grabbing !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ── Casino-style table (Gin-Rummy-app look, our own artwork) ── */
+.bg-casino {
+  background-color: #1a2034;
+  background-image:
+    radial-gradient(circle at 25% 25%, rgba(255,255,255,.035) 0 2px, transparent 3px),
+    radial-gradient(circle at 75% 75%, rgba(255,255,255,.035) 0 2px, transparent 3px),
+    radial-gradient(120% 80% at 50% 0%, #26304b 0%, #161b2c 70%);
+  background-size: 28px 28px, 28px 28px, 100% 100%;
+}
+.table-rail {
+  border-radius: 48% / 42%;
+  background: linear-gradient(180deg, #6d2a42 0%, #4a1a2d 45%, #2c0f1b 100%);
+  box-shadow: 0 18px 30px rgba(0,0,0,.55), inset 0 3px 3px rgba(255,255,255,.18), inset 0 -6px 10px rgba(0,0,0,.45);
+}
+.table-wood {
+  border-radius: 46% / 40%;
+  background: linear-gradient(160deg, #e9dcc0 0%, #cdb991 40%, #e3d4b2 70%, #bfa97c 100%);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,.35);
+}
+.table-felt {
+  border-radius: 44% / 38%;
+  background:
+    radial-gradient(60% 50% at 50% 45%, rgba(255,120,190,.16), transparent 70%),
+    radial-gradient(110% 90% at 50% 40%, #6e2149 0%, #4c1533 55%, #330d22 100%);
+  box-shadow: inset 0 6px 18px rgba(0,0,0,.55), inset 0 -4px 14px rgba(0,0,0,.4);
+}
+.game-font { font-weight: 900; letter-spacing: .02em; text-shadow: 0 2px 0 rgba(0,0,0,.35); }
+.btn-game {
+  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  min-height: 44px; padding: 0 1.1rem; border-radius: 14px;
+  font-weight: 900; letter-spacing: .03em; text-transform: uppercase; color: #fff;
+  text-shadow: 0 2px 0 rgba(0,0,0,.35);
+  border: 2px solid rgba(255,255,255,.35);
+  box-shadow: 0 4px 0 rgba(0,0,0,.35), inset 0 2px 0 rgba(255,255,255,.35);
+  transition: translate .08s ease, box-shadow .08s ease, filter .15s ease;
+}
+.btn-game:active:not(:disabled) { translate: 0 3px; box-shadow: 0 1px 0 rgba(0,0,0,.35), inset 0 2px 0 rgba(255,255,255,.35); }
+.btn-game:disabled { filter: grayscale(.6) brightness(.8); }
+.btn-game-green { background: linear-gradient(180deg, #5fd35a, #2c9a2a); }
+.btn-game-blue  { background: linear-gradient(180deg, #4fc3f7, #1f7fd0); }
+.btn-game-gold  { background: linear-gradient(180deg, #ffe07a, #e2a21b); color: #3a2400; text-shadow: 0 1px 0 rgba(255,255,255,.5); }
+.btn-game-plum  { background: linear-gradient(180deg, #a04a86, #5e1d4a); }
+.ring-gold { box-shadow: 0 0 0 3px #e9c063, 0 0 0 5px #6b4a12, 0 4px 10px rgba(0,0,0,.5); }
+.pile-glow { filter: drop-shadow(0 0 10px #46e85a) drop-shadow(0 0 4px #46e85a); }
+.tip-banner {
+  background: linear-gradient(180deg, #3aa0e6 0%, #1f6fb8 100%);
+  border-bottom: 3px solid #12508a;
+  box-shadow: 0 4px 12px rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.25);
+}

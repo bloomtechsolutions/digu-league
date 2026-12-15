@@ -1,9 +1,13 @@
-import { handler } from "@/lib/api";
+import { handler, body } from "@/lib/api";
 import { createSupabaseAdmin } from "@/lib/supabase/server";
-import { ApiError, newJoinCode } from "@/lib/game/server";
+import { ApiError, newJoinCode, startGame } from "@/lib/game/server";
 
-/** Create a casual (practice/friendly) table. Doesn't count for the league. */
-export const POST = handler(async (me) => {
+/**
+ * Create a casual table (doesn't count for the league).
+ * { practice: true } deals straight away with three bots.
+ */
+export const POST = handler(async (me, req) => {
+  const { practice } = await body<{ practice: boolean }>(req);
   const db = createSupabaseAdmin();
   for (let attempt = 0; attempt < 5; attempt++) {
     const { data: game, error } = await db
@@ -18,6 +22,7 @@ export const POST = handler(async (me) => {
       [0, 1, 2, 3].map((seat) => ({ game_id: game.id, seat, player_id: seat === 0 ? me.id : null, joined_at: seat === 0 ? now : null })),
     );
     await db.from("game_hands").insert([0, 1, 2, 3].map((seat) => ({ game_id: game.id, seat, player_id: seat === 0 ? me.id : null })));
+    if (practice) await startGame(game.id);
     return { id: game.id };
   }
   throw new ApiError(500, "Could not create the table.");
