@@ -1,26 +1,29 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+@theme {
+  --color-lagoon-950: #062a33;
+  --color-lagoon-900: #0a3a46;
+  --color-lagoon-800: #0f4c5c;
+  --color-lagoon-700: #146173;
+  --color-lagoon-500: #2a9d8f;
+  --color-lagoon-100: #d8efec;
+  --color-sand-50: #fbf8f2;
+  --color-sand-100: #f4ecdf;
+  --color-sand-200: #e9dcc6;
+  --color-coral-500: #e76f51;
+  --color-coral-600: #d1553a;
+  --color-ink: #1d2a2e;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+html, body { background: var(--color-sand-50); color: var(--color-ink); }
+body { -webkit-tap-highlight-color: transparent; }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
-}
+@utility card { @apply rounded-2xl bg-white ring-1 ring-sand-200 shadow-sm; }
+@utility btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 min-h-11 text-sm font-semibold transition disabled:opacity-50; }
+@utility btn-primary { @apply btn bg-lagoon-800 text-white hover:bg-lagoon-700; }
+@utility btn-coral { @apply btn bg-coral-500 text-white hover:bg-coral-600; }
+@utility btn-ghost { @apply btn bg-sand-100 text-lagoon-900 hover:bg-sand-200; }
+@utility input { @apply w-full rounded-xl border border-sand-200 bg-white px-3 min-h-11 text-base outline-none focus:border-lagoon-500 focus:ring-2 focus:ring-lagoon-100; }
+@utility label { @apply block text-xs font-semibold uppercase tracking-wide text-lagoon-800/70 mb-1; }
+@utility pill { @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold; }

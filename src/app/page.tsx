@@ -1,103 +1,86 @@
-import Image from "next/image";
+import Link from "next/link";
+import { requirePlayer } from "@/lib/auth";
+import { createSupabaseServer } from "@/lib/supabase/server";
+import { getActiveSeason, loadSeasonBoard } from "@/lib/data";
+import { Brand } from "@/components/Brand";
+import { StandingsTable } from "@/components/StandingsTable";
+import { FixtureCard } from "@/components/FixtureCard";
+import { AutoRefresh } from "@/components/AutoRefresh";
+import { signOut } from "@/app/login/actions";
 
-export default function Home() {
+export default async function Home() {
+  const me = await requirePlayer();
+  const db = await createSupabaseServer();
+  const season = await getActiveSeason(db);
+  const board = season ? await loadSeasonBoard(db, season) : null;
+  const myPair = board?.pairs.find((p) => p.members.some((m) => m.id === me.id));
+  const myRow = board?.standings.find((r) => r.pairId === myPair?.id);
+  const mine = board?.fixtures.filter((f) => myPair && (f.homePairId === myPair.id || f.awayPairId === myPair.id)) ?? [];
+  const upcoming = mine.filter((f) => f.status === "scheduled" || f.status === "in_progress");
+  const played = mine.filter((f) => f.status === "completed").reverse();
+
   return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
-
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+    <div className="min-h-dvh pb-16">
+      <header className="bg-lagoon-900 text-sand-50">
+        <div className="mx-auto max-w-3xl px-4 py-4 flex items-center justify-between">
+          <Brand />
+          <div className="flex items-center gap-3 text-sm">
+            {me.role === "admin" && <Link href="/admin" className="btn-coral min-h-9 px-3">Admin</Link>}
+            <form action={signOut}><button className="opacity-80">Sign out</button></form>
+          </div>
         </div>
+        <div className="mx-auto max-w-3xl px-4 pb-5">
+          <p className="text-sm opacity-70">Hi {me.display_name}</p>
+          {myPair ? (
+            <div className="mt-1 flex items-end justify-between gap-3">
+              <div>
+                <div className="text-2xl font-black">{myPair.name}</div>
+                <div className="text-sm opacity-70">{myPair.members.map((m) => m.name).join(" & ")}</div>
+              </div>
+              {myRow && (
+                <div className="text-right">
+                  <div className="text-3xl font-black tabular-nums">#{myRow.position}</div>
+                  <div className="text-xs opacity-70">{myRow.leaguePoints} pts · {myRow.played} played</div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="mt-1 font-semibold">{season ? "You're not in a pair this season yet." : "No season is running yet."}</p>
+          )}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-3xl p-4 space-y-5">
+        <Link href="/play" className="btn-coral w-full text-base">Play online</Link>
+        {upcoming.length > 0 && (
+          <section className="space-y-2">
+            <h2 className="font-bold">Your next matches</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {upcoming.slice(0, 4).map((f) => <FixtureCard key={f.id} f={f} highlightPairId={myPair?.id} />)}
+            </div>
+          </section>
+        )}
+
+        {board && (
+          <section className="card p-2">
+            <div className="flex items-center justify-between px-2 pt-2">
+              <h2 className="font-bold">{board.season.name}</h2>
+              <span className="text-xs opacity-60"><AutoRefresh seconds={30} /></span>
+            </div>
+            <StandingsTable rows={board.standings} highlightPairId={myPair?.id} />
+            <p className="px-2 pb-2 text-xs opacity-60">Win 2 · Draw 1 · Loss 0 · Ties split on total game points (GP).</p>
+          </section>
+        )}
+
+        {played.length > 0 && (
+          <section className="space-y-2">
+            <h2 className="font-bold">Your results</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {played.map((f) => <FixtureCard key={f.id} f={f} highlightPairId={myPair?.id} />)}
+            </div>
+          </section>
+        )}
       </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
     </div>
   );
 }
