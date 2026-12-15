@@ -1,5 +1,7 @@
-import { cardValue, isCard, newDeck, shuffle, type Card } from "./cards";
-import { bestMelds, findDigu } from "./melds";
+import { isCard, newDeck, shuffle, type Card } from "./cards";
+import { findDigu } from "./melds";
+import { allReady, applyScoring, beginScoring, scoreHand, ScoringError, type ScoringAction, type ScoringState } from "./scoring";
+export { scoreHand } from "./scoring";
 import { botWantsDiscard, chooseDiscard } from "./bot";
 import { RULES } from "./rules";
 
@@ -8,7 +10,7 @@ import { RULES } from "./rules";
  * Seats 0 & 2 are team 0 (home pair); seats 1 & 3 are team 1 (away pair).
  */
 
-export type Phase = "draw" | "discard" | "round_over" | "finished";
+export type Phase = "draw" | "discard" | "scoring" | "round_over" | "finished";
 export type RandInt = (maxExclusive: number) => number;
 
 export interface SeatResult {
@@ -49,6 +51,8 @@ export interface GameState {
   reshuffles: number;
   timeouts: number[];
   results: RoundResult[];
+  /** Set while partners are swapping cards after a Digu call. */
+  scoring: ScoringState | null;
   seq: number;
   last: LastEvent | null;
 }
@@ -56,7 +60,10 @@ export interface GameState {
 export type Action =
   | { type: "draw"; from: "stock" | "discard" }
   | { type: "discard"; card: Card }
-  | { type: "digu"; card: Card };
+  | { type: "digu"; card: Card }
+  | ScoringAction;
+
+const SCORING_ACTIONS = new Set(["swap", "accept", "reset", "ready"]);
 
 export class MoveError extends Error {}
 
@@ -91,6 +98,7 @@ export function newGame(opts: { roundsTotal: number; bots: boolean[]; now: numbe
     reshuffles: 0,
     timeouts: [0, 0, 0, 0],
     results: [],
+    scoring: null,
     seq: 0,
     last: null,
   };
@@ -114,23 +122,8 @@ export function startRound(prev: GameState, now: number, rng: RandInt): GameStat
   return s;
 }
 
-const handValue = (cards: Card[]) => cards.reduce((sum, c) => sum + cardValue(c), 0);
-
-/**
- * Score one player's hand at the end of a round (see RULES for the scoring).
- * Non-callers use their best arrangement: melded cards count for them, loose against.
- */
-export function scoreHand(hand: Card[], isCaller: boolean): { melds: Card[][]; deadwood: Card[]; points: number } {
-  if (isCaller) {
-    return { melds: findDigu(hand) ?? [], deadwood: [], points: RULES.winnerBonus + handValue(hand) };
-  }
-  const b = bestMelds(hand);
-  if (b.melds.length === 0) return { melds: [], deadwood: hand, points: -RULES.noMeldPenalty };
-  return { melds: b.melds, deadwood: b.deadwood, points: handValue(hand) - 2 * b.deadwoodPoints };
-}
-
-function endRound(s: GameState, winnerSeat: number | null, now: number) {
-  const seats: SeatResult[] = s.hands.map((hand, seat) => {
+function pushResult(s: GameState, hands: Card[][], winnerSeat: number | null) {
+  const seats: SeatResult[] = hands.map((hand, seat) => {
     const r = scoreHand(hand, seat === winnerSeat);
     // Dead round (deck ran out): hands are shown but nobody scores.
     return { seat, hand, melds: r.melds, deadwood: r.deadwood, points: winnerSeat === null ? 0 : r.points };
@@ -138,22 +131,66 @@ function endRound(s: GameState, winnerSeat: number | null, now: number) {
   const teamPoints: [number, number] = [0, 0];
   for (const r of seats) teamPoints[teamOf(r.seat)] += r.points;
   s.results.push({ round: s.round, winnerSeat, teamPoints, seats });
-  s.phase = s.round >= s.roundsTotal ? "finished" : "round_over";
-  s.deadline = now + RULES.roundOverMs;
+}
+
+/** Seats that can't take part in swapping (bots, or players who are away) are ready at once. */
+const autoReady = (s: GameState) => s.bots.map((b, i) => b || s.timeouts[i] >= RULES.timeoutsBeforeAway);
+
+function endRound(s: GameState, winnerSeat: number | null, now: number) {
+  if (winnerSeat === null) {
+    pushResult(s, s.hands, null);
+    s.phase = s.round >= s.roundsTotal ? "finished" : "round_over";
+    s.deadline = now + RULES.roundOverMs;
+    return;
+  }
+  // Digu: partners may swap cards before the round is scored. No time limit.
+  s.scoring = beginScoring(s.hands, winnerSeat, autoReady(s));
+  s.phase = "scoring";
+  s.deadline = allReady(s.scoring) ? now + RULES.botDelayMs : now + 365 * 24 * 3600_000;
+}
+
+/** Everyone is Ready: record the round and deal the next one (or finish). */
+function finishScoring(prev: GameState, now: number, rng: RandInt): GameState {
+  const s = structuredClone(prev);
+  const sc = s.scoring!;
+  pushResult(s, sc.hands, sc.winnerSeat);
+  s.scoring = null;
+  s.seq += 1;
+  if (s.round >= s.roundsTotal) {
+    s.phase = "finished";
+    s.deadline = now;
+    return s;
+  }
+  return startRound(s, now, rng);
 }
 
 /** Apply a player's move. Throws MoveError for anything illegal. */
 export function applyAction(prev: GameState, seat: number, action: Action, now: number, rng: RandInt): GameState {
+  if (SCORING_ACTIONS.has(action.type)) {
+    if (prev.phase !== "scoring" || !prev.scoring) throw new MoveError("Swapping is only allowed after Digu is called.");
+    let sc: ScoringState;
+    try {
+      sc = applyScoring(prev.scoring, seat, action as ScoringAction, prev.bots.map((b) => !b));
+    } catch (e) {
+      if (e instanceof ScoringError) throw new MoveError(e.message);
+      throw e;
+    }
+    const s = structuredClone(prev);
+    s.scoring = sc;
+    s.seq += 1;
+    return allReady(sc) ? finishScoring(s, now, rng) : s;
+  }
   if (prev.turnSeat !== seat || (prev.phase !== "draw" && prev.phase !== "discard")) {
     throw new MoveError("It isn't your turn.");
   }
   const s = structuredClone(prev);
   const hand = s.hands[seat];
 
-  switch (action.type) {
+  const move = action as Exclude<Action, ScoringAction>;
+  switch (move.type) {
     case "draw": {
       if (s.phase !== "draw") throw new MoveError("You've already drawn — now discard.");
-      if (action.from === "discard") {
+      if (move.from === "discard") {
         const top = s.discard.pop();
         if (!top) throw new MoveError("The discard pile is empty.");
         hand.push(top);
@@ -186,24 +223,24 @@ export function applyAction(prev: GameState, seat: number, action: Action, now: 
     case "discard":
     case "digu": {
       if (s.phase !== "discard") throw new MoveError("Draw a card first.");
-      if (!isCard(action.card)) throw new MoveError("Unknown card.");
-      const idx = hand.indexOf(action.card);
+      if (!isCard(move.card)) throw new MoveError("Unknown card.");
+      const idx = hand.indexOf(move.card);
       if (idx < 0) throw new MoveError("That card isn't in your hand.");
-      if (action.card === s.takenFromDiscard) {
+      if (move.card === s.takenFromDiscard) {
         throw new MoveError("You can't throw back the card you just picked up.");
       }
       const remaining = hand.filter((_, i) => i !== idx);
-      if (action.type === "digu" && !findDigu(remaining)) {
+      if (move.type === "digu" && !findDigu(remaining)) {
         throw new MoveError("Not Digu yet — you need 3 · 3 · 4 with the other ten cards.");
       }
       s.hands[seat] = remaining;
-      s.discard.push(action.card);
+      s.discard.push(move.card);
       s.seq += 1;
-      if (action.type === "digu") {
-        s.last = { type: "digu", seat, card: action.card };
+      if (move.type === "digu") {
+        s.last = { type: "digu", seat, card: move.card };
         endRound(s, seat, now);
       } else {
-        s.last = { type: "discard", seat, card: action.card };
+        s.last = { type: "discard", seat, card: move.card };
         setTurn(s, next(seat), "draw", now);
       }
       return s;
@@ -227,6 +264,7 @@ export function markActive(s: GameState, seat: number): GameState {
 export function tick(prev: GameState, now: number, rng: RandInt): GameState | null {
   if (prev.phase === "finished" || now < prev.deadline) return null;
   if (prev.phase === "round_over") return startRound(prev, now, rng);
+  if (prev.phase === "scoring") return prev.scoring && allReady(prev.scoring) ? finishScoring(prev, now, rng) : null;
 
   const seat = prev.turnSeat;
   let s = structuredClone(prev);
@@ -264,6 +302,7 @@ export interface PublicView {
   totals: [number, number];
   last: LastEvent | null;
   seq: number;
+  scoring: (ScoringState & { seatPoints: number[]; teamPoints: [number, number] }) | null;
 }
 
 export function publicView(s: GameState): PublicView {
@@ -288,5 +327,11 @@ export function publicView(s: GameState): PublicView {
     totals,
     last: s.last,
     seq: s.seq,
+    scoring: s.scoring
+      ? (() => {
+          const seatPoints = s.scoring.hands.map((h, i) => scoreHand(h, i === s.scoring!.winnerSeat).points);
+          return { ...s.scoring, seatPoints, teamPoints: [seatPoints[0] + seatPoints[2], seatPoints[1] + seatPoints[3]] as [number, number] };
+        })()
+      : null,
   };
 }

@@ -75,6 +75,7 @@ npm run build
 | Everyone else, with at least one meld | melded cards count **for** them, loose cards **against** them (best arrangement) |
 | Everyone else, with no meld | −100 (no bonus for anyone but the caller) |
 | Pair's round score | sum of both partners |
+| After Digu | scoring step: partners may swap cards one-for-one (as many as they like) to raise their score; the app suggests the best swaps; the caller's hand must stay 3·3·4; next round deals when all four tap Ready (no time limit; bots and away players are ready automatically) |
 | Aces in runs | low (A-2-3) or high (Q-K-A), no wrap-around |
 | Discard pile | a card you pick up can't be thrown straight back |
 | Deck runs out | discard pile reshuffled, up to 3 times a round, then the round is dead (0–0) |

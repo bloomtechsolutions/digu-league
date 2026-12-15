@@ -8,6 +8,7 @@ import type { LastEvent, PublicView, RoundResult } from "@/lib/game/engine";
 import { PlayingCard, rankText } from "./PlayingCard";
 import { Hand } from "./Hand";
 import { Seat } from "./Seat";
+import { ScoringScreen } from "./ScoringScreen";
 
 export interface SeatInfo {
   seat: number;
@@ -267,6 +268,7 @@ export function Table(props: {
       return selected ? `Throw ${cardText(selected)}? Tap the face-up pile or the green button` : "Now throw a card: drag it onto the face-up pile";
     }
     if (view.phase === "draw" || view.phase === "discard") return `${nameOf(view.turnSeat)} is playing…`;
+    if (view.phase === "scoring") return "";
     return "";
   }, [view, mySeat, canDraw, canDiscard, diguCard, selected, nameOf]);
 
@@ -477,6 +479,10 @@ export function Table(props: {
           <button className="btn-game btn-game-green" onClick={goFullscreen}>Full screen</button>
           <button className="text-sm underline opacity-80" onClick={() => setPortraitOk(true)}>Play upright anyway</button>
         </div>
+      )}
+
+      {view.phase === "scoring" && view.scoring && (
+        <ScoringScreen view={view} mySeat={mySeat} nameOf={nameOf} busy={busy} error={error} act={act} />
       )}
 
       {showSummary && (

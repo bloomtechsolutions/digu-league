@@ -1,6 +1,6 @@
 import { isRun, isSet, sortHand, type Card } from "./cards";
 import { bestMelds, findDigu } from "./melds";
-import { scoreHand } from "./engine";
+import { scoreHand } from "./scoring";
 
 export interface HandGroup {
   cards: Card[];
@@ -42,7 +42,7 @@ export function groupByOrder(order: Card[]): HandGroup[] {
 }
 
 /** Order a run low-to-high, treating the ace as high when it sits after a king. */
-function orderMeld(meld: Card[]): Card[] {
+export function orderMeld(meld: Card[]): Card[] {
   if (!isRun(meld)) return sortHand(meld, "suit");
   const low = sortHand(meld, "rank");
   if (low[0][0] === "A" && low.some((c) => c[0] === "K")) return [...low.slice(1), low[0]];
