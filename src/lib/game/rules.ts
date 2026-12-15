@@ -1,6 +1,11 @@
 /**
  * Digu house rules — the one place to change scoring and timing.
- * Defaults follow Gin Rummy card values ("digu" = gin); confirm with your players.
+ *
+ * Scoring each round (confirmed with the league organiser):
+ *  - Digu caller: winnerBonus + face value of all 10 cards.
+ *  - Everyone else: if they hold at least one meld, melded cards count FOR them
+ *    and loose cards count AGAINST them (best arrangement). No meld at all: −noMeldPenalty.
+ *  - A pair's round score is the sum of both partners.
  */
 export const RULES = {
   /** Seconds a human has for a whole turn (draw + discard). */
@@ -9,10 +14,12 @@ export const RULES = {
   botDelayMs: 1300,
   /** How long the round summary stays up before the next deal. */
   roundOverMs: 10_000,
-  /** Bonus for the player who calls Digu. */
+  /** Bonus for the player who calls Digu (on top of their cards' face value). */
   winnerBonus: 100,
-  /** Penalty per card left outside a meld (negative points for the holder). */
-  cardValues: { A: 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, T: 10, J: 10, Q: 10, K: 10 } as Record<string, number>,
+  /** Score for a non-caller holding no meld at all. */
+  noMeldPenalty: 100,
+  /** Face value of each card. */
+  cardValues: { A: 15, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, T: 10, J: 10, Q: 10, K: 10 } as Record<string, number>,
   /** Aces may run low (A-2-3) and high (Q-K-A), but never wrap (K-A-2). */
   aceHigh: true,
   /** A card taken from the discard pile can't be thrown straight back. */

@@ -68,15 +68,16 @@ npm run build
 
 **Scoring and house rules** live in one file, `src/lib/game/rules.ts`:
 
-| Rule | Default |
+| Rule | Setting |
 |---|---|
-| Digu winner | +100 |
-| Everyone else | minus the points of cards not in melds (best arrangement) |
-| Card points | A = 1, 2–10 = face value, J/Q/K = 10 |
+| Card values | A = 15, 2–10 = face value, J/Q/K = 10 |
+| Digu caller | +100 **plus** the face value of all 10 cards |
+| Everyone else, with at least one meld | melded cards count **for** them, loose cards **against** them (best arrangement) |
+| Everyone else, with no meld | −100 (no bonus for anyone but the caller) |
 | Pair's round score | sum of both partners |
 | Aces in runs | low (A-2-3) or high (Q-K-A), no wrap-around |
 | Discard pile | a card you pick up can't be thrown straight back |
-| Stock runs out | discard pile reshuffled, up to 3 times a round, then the round is dead (0–0) |
+| Deck runs out | discard pile reshuffled, up to 3 times a round, then the round is dead (0–0) |
 
 **How it works.**
 - The full deck, stock and all hands live in `game_state`, which only the server can read. Each player receives only their own hand (`game_hands`, protected by RLS). Everyone else sees only card counts until the round ends.

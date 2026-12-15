@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { isMeld, isRun, isSet, newDeck } from "./cards";
+import { cardValue, isMeld, isRun, isSet, newDeck } from "./cards";
 import { bestMelds, findDigu } from "./melds";
 import { chooseDiscard } from "./bot";
-import { applyAction, MoveError, newGame, publicView, tick, type GameState } from "./engine";
+import { applyAction, MoveError, newGame, publicView, scoreHand, tick, type GameState } from "./engine";
 import { RULES } from "./rules";
 
 function seeded(seed: number) {
@@ -49,12 +49,32 @@ describe("melds", () => {
   it("counts deadwood after the best arrangement", () => {
     const b = bestMelds(["7S", "7H", "7D", "4H", "5H", "6H", "KC", "2D", "9S", "AC"]);
     expect(b.deadwood.sort()).toEqual(["2D", "9S", "AC", "KC"].sort());
-    expect(b.deadwoodPoints).toBe(10 + 2 + 9 + 1);
+    expect(b.deadwoodPoints).toBe(10 + 2 + 9 + 15); // ace = 15
   });
 
   it("bot calls Digu when it can", () => {
     const hand = ["7S", "7H", "7D", "4H", "5H", "6H", "9C", "TC", "JC", "QC", "2D"];
     expect(chooseDiscard(hand, null)).toEqual({ type: "digu", card: "2D" });
+  });
+});
+
+describe("scoring (house rules)", () => {
+  it("Digu caller gets 100 plus the face value of all 10 cards", () => {
+    // A♥2♥3♥ (15+2+3) · K♠K♥K♦ (30) · J♥J♦J♠J♣ (40) = 90 → 190
+    const hand = ["AH", "2H", "3H", "KS", "KH", "KD", "JH", "JD", "JS", "JC"];
+    expect(scoreHand(hand, true).points).toBe(190);
+  });
+
+  it("others score melded cards minus loose cards", () => {
+    // 7♠7♥7♦ = 21 melded; loose 2♣ 9♦ K♣ A♠ 4♥ 6♣ Q♦ = 2+9+10+15+4+6+10 = 56 → 21 − 56 = −35
+    const hand = ["7S", "7H", "7D", "2C", "9D", "KC", "AS", "4H", "6C", "QD"];
+    expect(scoreHand(hand, false).points).toBe(-35);
+    // Two melds: 7-7-7 (21) + 4♥5♥6♥ (15) = 36; loose 2♣ 9♦ K♣ Q♦ = 31 → +5
+    expect(scoreHand(["7S", "7H", "7D", "4H", "5H", "6H", "2C", "9D", "KC", "QD"], false).points).toBe(5);
+  });
+
+  it("no meld at all is −100, with no bonus for anyone but the caller", () => {
+    expect(scoreHand(["2C", "9D", "KC", "AS", "4H", "6C", "QD", "8S", "TH", "5D"], false).points).toBe(-100);
   });
 });
 
@@ -119,8 +139,17 @@ describe("engine", () => {
       expect(r.teamPoints[0]).toBe(r.seats[0].points + r.seats[2].points);
       expect(r.teamPoints[1]).toBe(r.seats[1].points + r.seats[3].points);
       if (r.winnerSeat !== null) {
-        expect(r.seats[r.winnerSeat].points).toBe(RULES.winnerBonus);
-        expect(findDigu(r.seats[r.winnerSeat].hand)).not.toBeNull();
+        const w = r.seats[r.winnerSeat];
+        expect(w.points).toBe(RULES.winnerBonus + w.hand.reduce((a, c) => a + cardValue(c), 0));
+        expect(findDigu(w.hand)).not.toBeNull();
+        for (const o of r.seats.filter((x) => x.seat !== r.winnerSeat)) {
+          if (o.melds.length === 0) expect(o.points).toBe(-RULES.noMeldPenalty);
+          else {
+            const melded = o.melds.flat().reduce((a, c) => a + cardValue(c), 0);
+            const loose = o.deadwood.reduce((a, c) => a + cardValue(c), 0);
+            expect(o.points).toBe(melded - loose);
+          }
+        }
       }
     }
     const v = publicView(s);

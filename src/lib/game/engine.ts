@@ -1,4 +1,4 @@
-import { isCard, newDeck, shuffle, type Card } from "./cards";
+import { cardValue, isCard, newDeck, shuffle, type Card } from "./cards";
 import { bestMelds, findDigu } from "./melds";
 import { botWantsDiscard, chooseDiscard } from "./bot";
 import { RULES } from "./rules";
@@ -114,13 +114,26 @@ export function startRound(prev: GameState, now: number, rng: RandInt): GameStat
   return s;
 }
 
+const handValue = (cards: Card[]) => cards.reduce((sum, c) => sum + cardValue(c), 0);
+
+/**
+ * Score one player's hand at the end of a round (see RULES for the scoring).
+ * Non-callers use their best arrangement: melded cards count for them, loose against.
+ */
+export function scoreHand(hand: Card[], isCaller: boolean): { melds: Card[][]; deadwood: Card[]; points: number } {
+  if (isCaller) {
+    return { melds: findDigu(hand) ?? [], deadwood: [], points: RULES.winnerBonus + handValue(hand) };
+  }
+  const b = bestMelds(hand);
+  if (b.melds.length === 0) return { melds: [], deadwood: hand, points: -RULES.noMeldPenalty };
+  return { melds: b.melds, deadwood: b.deadwood, points: handValue(hand) - 2 * b.deadwoodPoints };
+}
+
 function endRound(s: GameState, winnerSeat: number | null, now: number) {
   const seats: SeatResult[] = s.hands.map((hand, seat) => {
-    if (seat === winnerSeat) {
-      return { seat, hand, melds: findDigu(hand) ?? [], deadwood: [], points: RULES.winnerBonus };
-    }
-    const b = bestMelds(hand);
-    return { seat, hand, melds: b.melds, deadwood: b.deadwood, points: winnerSeat === null ? 0 : -b.deadwoodPoints };
+    const r = scoreHand(hand, seat === winnerSeat);
+    // Dead round (deck ran out): hands are shown but nobody scores.
+    return { seat, hand, melds: r.melds, deadwood: r.deadwood, points: winnerSeat === null ? 0 : r.points };
   });
   const teamPoints: [number, number] = [0, 0];
   for (const r of seats) teamPoints[teamOf(r.seat)] += r.points;

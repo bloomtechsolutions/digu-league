@@ -1,5 +1,6 @@
 import { isRun, isSet, sortHand, type Card } from "./cards";
 import { bestMelds, findDigu } from "./melds";
+import { scoreHand } from "./engine";
 
 export interface HandGroup {
   cards: Card[];
@@ -89,11 +90,13 @@ export function moveCard(order: Card[], card: Card, toIndex: number): Card[] {
 }
 
 /**
- * Penalty points if the round ended now. With 11 cards, assume the chosen
- * card (or the best one) is thrown first.
+ * What this hand would score if someone else called Digu now
+ * (melded cards for you, loose against, −100 with no meld). With 11 cards,
+ * assume the chosen card — or the best one — is thrown first.
  */
-export function currentPenalty(hand: Card[], throwing: Card | null): number {
-  if (hand.length <= 10) return bestMelds(hand).deadwoodPoints;
-  if (throwing && hand.includes(throwing)) return bestMelds(hand.filter((c) => c !== throwing)).deadwoodPoints;
-  return Math.min(...hand.map((c) => bestMelds(hand.filter((x) => x !== c)).deadwoodPoints));
+export function currentScore(hand: Card[], throwing: Card | null): number {
+  const score = (h: Card[]) => scoreHand(h, false).points;
+  if (hand.length <= 10) return score(hand);
+  if (throwing && hand.includes(throwing)) return score(hand.filter((c) => c !== throwing));
+  return Math.max(...hand.map((c) => score(hand.filter((x) => x !== c))));
 }

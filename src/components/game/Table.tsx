@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/browser";
 import type { Card } from "@/lib/game/cards";
-import { autoArrange, currentPenalty, diguDiscard, groupByOrder, mergeOrder } from "@/lib/game/arrange";
+import { autoArrange, currentScore, diguDiscard, groupByOrder, mergeOrder } from "@/lib/game/arrange";
 import type { LastEvent, PublicView, RoundResult } from "@/lib/game/engine";
 import { PlayingCard, rankText } from "./PlayingCard";
 import { Hand } from "./Hand";
@@ -257,7 +257,7 @@ export function Table(props: {
     }
   };
 
-  const penaltyNow = useMemo(() => currentPenalty(snap.hand, selected), [snap.hand, selected]);
+  const penaltyNow = useMemo(() => currentScore(snap.hand, selected), [snap.hand, selected]);
 
   const hint = useMemo(() => {
     if (!view || mySeat === null) return "";
@@ -450,9 +450,9 @@ export function Table(props: {
                 ))}
               </div>
               {penalty !== null && (
-                <div className="text-center leading-none" title="Penalty points if the round ended now">
-                  <div className="text-[9px] font-black uppercase tracking-widest text-gold-300">Penalty</div>
-                  <div className="game-font text-xl tabular-nums">{penalty}</div>
+                <div className="text-center leading-none" title="What your cards would score if someone else called Digu now">
+                  <div className="text-[9px] font-black uppercase tracking-widest text-gold-300">Hand now</div>
+                  <div className={`game-font text-xl tabular-nums ${penalty < 0 ? "text-[#ff8a80]" : "text-[#7dff8a]"}`}>{penalty > 0 ? `+${penalty}` : penalty}</div>
                 </div>
               )}
               {diguCard ? (
@@ -541,7 +541,10 @@ function RoundSummary({ result, view, nameOf, myTeam, finished, seconds, kind }:
           {result.seats.map((s) => (
             <li key={s.seat} className={`rounded-2xl p-2 ${s.seat === result.winnerSeat ? "bg-gold-300/50" : "bg-sand-50"}`}>
               <div className="flex items-center justify-between text-sm font-bold">
-                <span>{nameOf(s.seat)} <span className="font-normal opacity-50">· {s.seat % 2 === myTeam ? "Us" : "Them"}</span></span>
+                <span>{nameOf(s.seat)} <span className="font-normal opacity-50">· {s.seat % 2 === myTeam ? "Us" : "Them"}</span>
+                  {s.seat === result.winnerSeat && <span className="ml-1 rounded bg-gold-400 px-1 text-[10px]">DIGU +100</span>}
+                  {result.winnerSeat !== null && s.seat !== result.winnerSeat && s.melds.length === 0 && <span className="ml-1 rounded bg-coral-500 px-1 text-[10px] text-white">No meld −100</span>}
+                </span>
                 <span className={`tabular-nums ${s.points > 0 ? "text-lagoon-700" : s.points < 0 ? "text-coral-600" : ""}`}>{s.points > 0 ? `+${s.points}` : s.points}</span>
               </div>
               <div className="mt-1 flex flex-wrap gap-1.5">
